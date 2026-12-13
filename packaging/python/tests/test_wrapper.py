@@ -45,6 +45,31 @@ class WrapperTests(unittest.TestCase):
                 ],
             )
 
+    @unittest.skipIf(os.name == "nt", "uses a POSIX shell fixture")
+    def test_wrapper_runs_local_engine_from_relative_overrides(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            binary = Path(tmpdir) / "tine"
+            binary.write_text("#!/bin/sh\necho 'tine 0.1.0'\n")
+            binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+            empty_path = Path(tmpdir) / "empty"
+            empty_path.mkdir()
+            for override in ({"TINE_BIN": "./tine"}, {"TINE_BIN_DIR": "."}):
+                with self.subTest(override=override):
+                    result = subprocess.run(
+                        [sys.executable, "-m", "tine.cli", "version"],
+                        cwd=tmpdir,
+                        env={
+                            "PATH": str(empty_path),
+                            "PYTHONPATH": str(Path(tine.__file__).resolve().parents[1]),
+                            "TINE_PACKAGE_VERSION": "0.1.0",
+                            **override,
+                        },
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), "tine 0.1.0")
+
     def test_wrapper_execs_compatible_binary(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             binary = Path(tmpdir) / "tine"

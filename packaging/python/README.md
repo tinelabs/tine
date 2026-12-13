@@ -243,6 +243,8 @@ cargo run -p tine-cli -- serve --workspace . --bind 127.0.0.1:9473 --open
 
 That path is for repo development. For fresh user onboarding and release usage, prefer `pip install tine` followed by `tine serve`.
 
+To use a local engine with the Python wrapper, set `TINE_BIN` to the executable or `TINE_BIN_DIR` to its directory. Relative paths such as `TINE_BIN=./tine` and `TINE_BIN_DIR=.` are relative to the working directory. The engine version must match the wrapper.
+
 ## Repository guide
 
 If you are navigating the repo, these are the most relevant top-level areas:
