@@ -228,13 +228,15 @@ def binary_candidates() -> list[Path]:
     candidates: list[Path] = []
     prefer_release_artifacts = os.environ.get("TINE_RELEASE_BASE_URL") is not None
 
+    # Keep a directory component for the version subprocess even when
+    # Path strips the leading "./" from a local engine override.
     env_bin = os.environ.get("TINE_BIN")
     if env_bin:
-        candidates.append(Path(env_bin))
+        candidates.append(Path(env_bin).absolute())
 
     env_bin_dir = os.environ.get("TINE_BIN_DIR")
     if env_bin_dir:
-        candidates.append(Path(env_bin_dir) / binary_name())
+        candidates.append(Path(env_bin_dir).absolute() / binary_name())
 
     if not prefer_release_artifacts:
         candidates.extend(source_checkout_binary_candidates())
