@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
+import json
 import os
 import tarfile
 import stat
@@ -419,20 +422,18 @@ class WrapperTests(unittest.TestCase):
             prog="tine mcp serve",
         )
 
-    def test_tine_mcp_print_config_is_handled_in_python(self) -> None:
-        with mock.patch("tine.cli.mcp.build_config_document", return_value={"mcpServers": {}}) as build:
-            with mock.patch("builtins.print") as print_mock:
-                exit_code = cli.main(["mcp", "print-config", "--host", "claude"])
+    def test_mcp_print_config_does_not_require_engine(self) -> None:
+        with mock.patch.object(cli, "ensure_compatible_runtime") as ensure_runtime:
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                exit_code = cli.main(
+                    ["mcp", "print-config", "--host", "claude", "--command", "tine-test"]
+                )
 
         self.assertEqual(exit_code, 0)
-        build.assert_called_once_with(
-            host="claude",
-            name="tine",
-            api_url=None,
-            api_key=None,
-            command_path=None,
-        )
-        print_mock.assert_called_once()
+        ensure_runtime.assert_not_called()
+        server = json.loads(output.getvalue())["mcpServers"]["tine"]
+        self.assertEqual(server["command"], "tine-test")
+        self.assertEqual(server["args"], ["mcp", "serve"])
 
     def test_tine_mcp_register_is_handled_in_python(self) -> None:
         with mock.patch(
