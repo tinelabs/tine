@@ -620,11 +620,22 @@ function snapshotCellKey({ runtimeId = null, treeId = null, branchId = null, nod
   return fallbackRuntimeId ? `${fallbackRuntimeId}_${nodeId}` : null;
 }
 
+// A status request can outlive a WebSocket completion or a replacement run.
+// Event-only executions have a target but no local poll; they still need resync.
+export function isExecutionObservationCurrent(state, executionId) {
+  if (!executionId) return false;
+  const polls = state?.activePollIds || {};
+  return polls[executionId] !== false && (
+    Object.hasOwn(polls, executionId) ||
+    Object.hasOwn(state?.executionTargets || {}, executionId)
+  );
+}
+
 export function applyExecutionSnapshotToState(
   state,
   { executionId, status, target = null, runtimeId = null },
 ) {
-  if (!executionId || !status) return state;
+  if (!status || !isExecutionObservationCurrent(state, executionId)) return state;
 
   const previousState = state || {};
   const treeId = status.tree_id || target?.treeId || null;
@@ -654,6 +665,8 @@ export function applyExecutionSnapshotToState(
   for (const nodeId of Object.keys(status.node_statuses || {})) {
     const cellKey = snapshotCellKey({ runtimeId, treeId, branchId, nodeId });
     if (!cellKey) continue;
+    const owner = previousState.activeCellExecutions?.[cellKey];
+    if (owner && owner !== executionId) continue;
     const nextStatus = nodeStatusToCellStatus(status.node_statuses?.[nodeId]);
     if (nextStatus) nextCellStatuses[cellKey] = nextStatus;
   }

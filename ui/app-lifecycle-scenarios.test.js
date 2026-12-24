@@ -245,3 +245,74 @@ test("scenario: per-tree runtime snapshot counters do not clobber concurrent ref
     true,
   );
 });
+
+test("scenario: delayed status response cannot resurrect a finished execution", async () => {
+  const executionId = "exec_old";
+  const key = "tree_1_main_step1";
+  const target = { treeId: "tree_1", branchId: "main", targetKind: "experiment_tree_branch" };
+  let state = {
+    activePollIds: { [executionId]: true },
+    executionTargets: { [executionId]: target },
+    activeCellExecutions: { [key]: executionId },
+    cellStatuses: { [key]: "running" },
+  };
+  let deliver;
+  const response = new Promise((resolve) => { deliver = resolve; });
+  const poll = response.then((status) => {
+    state = applyExecutionSnapshotToState(state, { executionId, status, target });
+  });
+
+  // A WebSocket completion wins while the earlier HTTP status is in flight.
+  state = finishTrackedExecutionState({ ...state, cellStatuses: { [key]: "done" } }, executionId);
+  const finished = state;
+  deliver({ status: "running", node_statuses: { step1: "running" } });
+  await poll;
+
+  assert.equal(state, finished);
+  assert.equal(state.cellStatuses[key], "done");
+  assert.deepEqual(state.executionStatuses, {});
+  assert.deepEqual(state.executionTargets, {});
+});
+
+test("scenario: superseded execution snapshot cannot replace its successor's state", () => {
+  const key = "tree_1_main_step1";
+  const target = { treeId: "tree_1", branchId: "main", targetKind: "experiment_tree_branch" };
+  const state = {
+    activePollIds: { old: false, newer: true },
+    executionTargets: { old: target, newer: target },
+    activeCellExecutions: { [key]: "newer" },
+    cellStatuses: { [key]: "running" },
+  };
+  const result = applyExecutionSnapshotToState(state, {
+    executionId: "old", target, status: { status: "failed", node_statuses: { step1: "failed" } },
+  });
+  assert.equal(result, state);
+  assert.equal(result.cellStatuses[key], "running");
+});
+
+test("scenario: event-only execution can still resync a known target", () => {
+  const target = { treeId: "tree_1", branchId: null, targetKind: null };
+  const state = { activePollIds: {}, executionTargets: { external: target }, cellStatuses: {} };
+  const result = applyExecutionSnapshotToState(state, {
+    executionId: "external", target,
+    status: { tree_id: "tree_1", branch_id: "main", status: "running", node_statuses: { step1: "running" } },
+  });
+  assert.equal(result.cellStatuses.tree_1_main_step1, "running");
+  assert.equal(result.executionTargets.external.branchId, "main");
+});
+
+test("scenario: still-tracked snapshot updates only cells not owned by a newer execution", () => {
+  const target = { treeId: "tree_1", branchId: "main", targetKind: "experiment_tree_branch" };
+  const state = {
+    activePollIds: { old: true, newer: true },
+    executionTargets: { old: target, newer: target },
+    activeCellExecutions: { tree_1_main_step1: "newer", tree_1_main_step2: "old" },
+    cellStatuses: { tree_1_main_step1: "running", tree_1_main_step2: "running" },
+  };
+  const result = applyExecutionSnapshotToState(state, {
+    executionId: "old", target,
+    status: { status: "completed", node_statuses: { step1: "completed", step2: "completed" } },
+  });
+  assert.equal(result.cellStatuses.tree_1_main_step1, "running");
+  assert.equal(result.cellStatuses.tree_1_main_step2, "done");
+});
