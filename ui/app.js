@@ -89,6 +89,7 @@ import {
   fileQuery,
   finishTrackedExecutionState,
   hasHttpOrigin,
+  isExecutionObservationCurrent,
   markReplayRequiredCellStatuses,
   nextAsyncRequestId,
   nextPollDelay,
@@ -661,7 +662,7 @@ function isTerminalExecutionStatus(status) {
 }
 
 function applyExecutionStatusSnapshot(execId, status, fallbackTarget = null) {
-  if (!execId || !status) return;
+  if (!status || !isExecutionObservationCurrent(store.get(), execId)) return false;
   const previousStatus = store.get().executionStatuses?.[execId] || null;
   const currentTarget = store.get().executionTargets?.[execId] || null;
   const executionTarget = fallbackTarget || currentTarget;
@@ -694,6 +695,7 @@ function applyExecutionStatusSnapshot(execId, status, fallbackTarget = null) {
   if (treeId && branchId) {
     maybeMarkBranchReplayRequired(treeId, branchId);
   }
+  return true;
 }
 
 function maybeMarkBranchReplayRequired(treeId, branchId, runtimeStateOverride = null) {
@@ -1297,6 +1299,7 @@ async function resyncTrackedExecutionsAfterReconnect() {
   );
 
   for (const result of results) {
+    if (!isExecutionObservationCurrent(store.get(), result.executionId)) continue;
     if (result.status) {
       applyExecutionStatusSnapshot(
         result.executionId,
@@ -1328,12 +1331,13 @@ function requestExecutionStatusResync(executionId) {
     .then((status) => {
       if (!status) return;
       const target = store.get().executionTargets?.[executionId] || null;
-      applyExecutionStatusSnapshot(executionId, status, target);
+      if (!applyExecutionStatusSnapshot(executionId, status, target)) return;
       if (isTerminalExecutionStatus(status)) {
         finishTrackedExecution(executionId);
       }
     })
     .catch((error) => {
+      if (!isExecutionObservationCurrent(store.get(), executionId)) return;
       if (String(error).includes("404")) {
         finishTrackedExecution(executionId);
         return;
@@ -1826,11 +1830,17 @@ async function pollExecution(execId, runtimeId, nodeIds) {
       return;
     }
     await new Promise((r) => setTimeout(r, delayMs));
+    if (
+      !Object.hasOwn(store.get().activePollIds, execId) ||
+      store.get().activePollIds[execId] === false
+    ) {
+      return;
+    }
     delayMs = nextPollDelay(delayMs);
     try {
       const st = await api.status(execId);
       const executionTarget = store.get().executionTargets?.[execId] || null;
-      applyExecutionStatusSnapshot(execId, st, executionTarget);
+      if (!applyExecutionStatusSnapshot(execId, st, executionTarget)) return;
       const treeId = st.tree_id || executionTarget?.treeId || null;
       const branchId = st.branch_id || executionTarget?.branchId || null;
       const wsConnected = store.get().wsConnected;
@@ -1848,6 +1858,8 @@ async function pollExecution(execId, runtimeId, nodeIds) {
               nodeId: nid,
             });
             if (!cellKey) continue;
+            const owner = s.activeCellExecutions[cellKey];
+            if (owner && owner !== execId) continue;
             const nextStatus = nodeStatusToCellStatus(st.node_statuses?.[nid]);
             if (nextStatus) cellStatuses[cellKey] = nextStatus;
           }
@@ -1861,6 +1873,7 @@ async function pollExecution(execId, runtimeId, nodeIds) {
             const l = treeId && branchId
               ? await api.treeCellLogs(treeId, branchId, nid)
               : null;
+            if (!isExecutionObservationCurrent(store.get(), execId)) return;
             if (!l) continue;
             const terminalStatus = nodeStatusToCellStatus(st.node_statuses?.[nid]);
             const cellKey = runtimeCellKey({
@@ -1869,28 +1882,33 @@ async function pollExecution(execId, runtimeId, nodeIds) {
               branchId,
               nodeId: nid,
             });
-            store.set((s) => ({
-              ...s,
-              cellLogs: {
-                ...s.cellLogs,
-                [cellKey]: mergeLogs(undefined, l),
-              },
-              cellStatuses: {
-                ...s.cellStatuses,
-                [cellKey]:
-                  !s.wsConnected || ["idle", "queued", "running", "timeout"].includes(s.cellStatuses[cellKey] || "idle")
-                    ? (deriveStatusFromLogs(l) === "idle"
-                        ? terminalStatus || s.cellStatuses[cellKey] || "idle"
-                        : deriveStatusFromLogs(l))
-                    : s.cellStatuses[cellKey],
-              },
-            }));
+            store.set((s) => {
+              const owner = s.activeCellExecutions[cellKey];
+              if (owner && owner !== execId) return s;
+              return {
+                ...s,
+                cellLogs: {
+                  ...s.cellLogs,
+                  [cellKey]: mergeLogs(undefined, l),
+                },
+                cellStatuses: {
+                  ...s.cellStatuses,
+                  [cellKey]:
+                    !s.wsConnected || ["idle", "queued", "running", "timeout"].includes(s.cellStatuses[cellKey] || "idle")
+                      ? (deriveStatusFromLogs(l) === "idle"
+                          ? terminalStatus || s.cellStatuses[cellKey] || "idle"
+                          : deriveStatusFromLogs(l))
+                      : s.cellStatuses[cellKey],
+                },
+              };
+            });
           } catch {}
         }
         finishTrackedExecution(execId);
         return;
       }
     } catch (err) {
+      if (!isExecutionObservationCurrent(store.get(), execId)) return;
       if (String(err).includes("404")) {
         finishTrackedExecution(execId);
         termLog(`Execution ${execId} no longer exists`, "error");
